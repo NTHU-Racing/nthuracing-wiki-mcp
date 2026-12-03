@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STATS_FILE = process.env.OUTLINE_STATS_FILE || path.join(__dirname, "usage-stats.json");
 
-const VERSION = "3.2.0";
+const VERSION = "3.3.0";
 const MANAGED_MARKER = "managed-by: nthu-wiki-mcp";
 const PROTECTED_REGISTRY_MARKER = "schema-registry: protected";
 const REQUEST_TIMEOUT_MS = Number(process.env.OUTLINE_TIMEOUT_MS || 12000);
@@ -577,6 +577,29 @@ async function upsertIndexRow(docId, newRow, uniqueUrl) {
   });
 }
 
+// Remove a deleted doc's row from 00_Blackboard or 00_Private_Index (serialized by mutex lock)
+async function removeIndexRow(docId, uniqueUrl, urlSlug = "") {
+  if (!docId || (!uniqueUrl && !urlSlug)) return false;
+  return withIndexLock(async () => {
+    const doc = (await outlineApi("documents.info", { id: docId })).data;
+    const lines = (doc.text || "").split("\n");
+    const filtered = lines.filter((l) => {
+      if (!l.trim().startsWith("|")) return true;
+      if (uniqueUrl && l.includes(uniqueUrl)) return false;
+      if (urlSlug && l.includes(urlSlug)) return false;
+      return true;
+    });
+    if (filtered.length === lines.length) return false;
+    await outlineApi("documents.update", {
+      id: docId,
+      title: doc.title,
+      text: filtered.join("\n"),
+      publish: true,
+    });
+    return true;
+  });
+}
+
 async function syncBlackboardRow(ctx, { title, url, status, verification, owner, lastModel, tags }) {
   const today = new Date().toISOString().slice(0, 10);
   const tagText = normalizeTags(tags).slice(0, 4).join(" ") || "-";
@@ -955,6 +978,21 @@ const TOOLS = [
       "Read-only Librarian health check for rolling architecture governance: scans Agent Sync to identify (1) groups in 40_Engineering_General ready to graduate into dedicated folders, (2) stale active docs older than 60 days, and (3) potential duplicate titles.",
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "wiki_delete_doc",
+    description:
+      "Safely soft-delete (move to Outline Trash) an agent-managed draft/synced document in Agent Sync or a personal note in Private Collection when the user chooses NOT to keep it after a task finishes. Also removes its row from 00_Blackboard or 00_Private_Index. Strictly blocks deleting structural folders, Blackboard, Feedback Board, or pre-existing human/migrated docs.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        documentId: { type: "string", description: "Target document UUID to soft-delete" },
+        expectedRevision: { type: "integer", description: "Optional optimistic-lock revision" },
+        reason: { type: "string", description: "Optional short reason (e.g. 'user chose not to keep working draft')" },
+      },
+      required: ["documentId"],
+    },
   },
 ];
 
@@ -1906,6 +1944,64 @@ async function handleToolCall(name, args = {}) {
         graduationCandidates,
         staleActiveDocsOverThresholdDays: staleDocs,
         potentialDuplicates: duplicatePairs,
+      };
+    }
+
+    case "wiki_delete_doc": {
+      assertWriteEnabled("wiki_delete_doc");
+      const ctx = await ensureWorkspaceContext();
+      const existing = (await outlineApi("documents.info", { id: args.documentId })).data;
+
+      // Protect all structural/system documents from deletion
+      const protectedIds = new Set([
+        ctx.blackboardDocId,
+        ctx.feedbackDocId,
+        ctx.archiveFolderId,
+        ctx.schemaRegistryDocId,
+        ctx.privateIndexDocId,
+        ...Object.values(ctx.privateFolders || {}),
+      ]);
+      for (const p of Object.values(ctx.registry?.profiles || {})) {
+        if (p?.rootFolderId) protectedIds.add(p.rootFolderId);
+        for (const sfId of Object.values(p?.subfolders || {})) {
+          if (sfId) protectedIds.add(sfId);
+        }
+      }
+      if (protectedIds.has(existing.id) || /^(?:\d{2}_|_Schema_Registry)/.test(existing.title || "")) {
+        throw new Error(
+          `[STRUCTURAL DOC GUARDRAIL] Blocked wiki_delete_doc: "${existing.title}" (${existing.id}) is a protected structural/index folder and cannot be deleted by an agent.`
+        );
+      }
+
+      const isPrivate = Boolean(ctx.privateCollectionId && existing.collectionId === ctx.privateCollectionId);
+      if (isPrivate) {
+        await assertPrivateCollection(ctx.privateCollectionId);
+      } else {
+        assertNotTaintedForPublicWrite("wiki_delete_doc");
+        assertCanUpdatePublicDoc(ctx, existing, "wiki_delete_doc");
+      }
+
+      if (args.expectedRevision !== undefined && existing.revision !== args.expectedRevision) {
+        throw new Error(
+          `[REVISION CONFLICT] Expected revision ${args.expectedRevision}, but current revision is ${existing.revision}.`
+        );
+      }
+
+      // Soft-delete to Outline Trash (permanent: false) so accidental deletions are recoverable
+      await outlineApi("documents.delete", { id: existing.id, permanent: false });
+
+      const fullUrl = `${BASE_URL}${existing.url}`;
+      const indexDocId = isPrivate ? ctx.privateIndexDocId : ctx.blackboardDocId;
+      const indexCleaned = await removeIndexRow(indexDocId, fullUrl, existing.urlId || "");
+
+      return {
+        action: "soft_deleted",
+        id: existing.id,
+        title: existing.title,
+        isPrivate,
+        recoverableInTrash: true,
+        indexCleaned,
+        reason: args.reason || "",
       };
     }
 
