@@ -1,0 +1,13 @@
+{
+  "name": "nthu-wiki-mcp",
+  "version": "3.1.0",
+  "description": "Zero-dependency MCP server for NTHU Racing Outline Wiki (Cloud-driven rolling schema + Personal Second Brain + Anti-Prompt-Injection)",
+  "type": "module",
+  "main": "server.mjs",
+  "bin": {
+    "nthu-wiki-mcp": "./server.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

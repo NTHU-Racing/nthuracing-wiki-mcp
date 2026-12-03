@@ -1,14 +1,6 @@
-# Local runtime telemetry (never commit)
 usage-stats.json
-
-# Secrets & keys (never commit)
-*api-key*
-*.key
-*.pem
 .env
-.env.*
-
-# OS / Editor / Node
+*.key
+*api-key*
 node_modules/
 .DS_Store
-Thumbs.db
