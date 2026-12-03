@@ -12,7 +12,7 @@
 【我的資料】
 - 我的顯示名稱：<你的名字>
 - 我的 Outline API Key：<貼上你的API_KEY>
-- MCP Repo 位置：<貼上車隊 GitHub Repo URL 或本機資料夾路徑>
+- MCP Repo 位置：https://github.com/NTHU-Racing/nthuracing-wiki-mcp.git
 
 【請你依序完成以下動作】
 1. 檢查我電腦是否有安裝 Node.js（v18+）；若尚未下載 nthu-wiki-mcp，請將 Repo clone 到我電腦的合適目錄（例如 ~/nthu-wiki-mcp）。本 MCP 零外部依賴，不需要 npm install。
